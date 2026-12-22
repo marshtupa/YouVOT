@@ -3,6 +3,7 @@
 #import "VOTSettings.h"
 #import "VOTLog.h"
 #import "VOTLoginViewController.h"
+#import "VOTOfflineCache.h"
 
 #pragma mark - Option list
 
@@ -157,10 +158,15 @@ typedef NS_ENUM(NSInteger, VOTSettingsSection) {
     VOTSettingsSectionBehavior,
     VOTSettingsSectionButtons,
     VOTSettingsSectionVolume,
+    VOTSettingsSectionOffline,
     VOTSettingsSectionDiagnostics,
     VOTSettingsSectionAbout,
     VOTSettingsSectionCount,
 };
+
+@interface VOTSettingsViewController ()
+@property (nonatomic, assign) BOOL exporting;
+@end
 
 @implementation VOTSettingsViewController
 
@@ -254,12 +260,15 @@ typedef NS_ENUM(NSInteger, VOTSettingsSection) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
-        case VOTSettingsSectionNow: return self.translationStateProvider ? 1 : 0;
+        case VOTSettingsSectionNow:
+            if (!self.translationStateProvider) return 0;
+            return (self.canExportProvider && self.canExportProvider()) ? 2 : 1;
         case VOTSettingsSectionLanguage: return self.currentVideoLanguage ? 4 : 3;
         case VOTSettingsSectionVoice: return 2;
         case VOTSettingsSectionBehavior: return 3;
         case VOTSettingsSectionButtons: return 2;
         case VOTSettingsSectionVolume: return 2;
+        case VOTSettingsSectionOffline: return 3;
         default: return 1;
     }
 }
@@ -271,6 +280,7 @@ typedef NS_ENUM(NSInteger, VOTSettingsSection) {
         case VOTSettingsSectionBehavior: return VOTLocalized(@"SECTION_BEHAVIOR");
         case VOTSettingsSectionButtons: return VOTLocalized(@"SECTION_BUTTONS");
         case VOTSettingsSectionVolume: return VOTLocalized(@"SECTION_VOLUME");
+        case VOTSettingsSectionOffline: return VOTLocalized(@"SECTION_OFFLINE");
         default: return nil;
     }
 }
@@ -285,6 +295,7 @@ typedef NS_ENUM(NSInteger, VOTSettingsSection) {
         case VOTSettingsSectionVoice:
             return [VOTResponseLang() isEqualToString:@"ru"] ? VOTLocalized(@"VOICE_FOOTER") : VOTLocalized(@"VOICE_FOOTER_NOT_RU");
         case VOTSettingsSectionBehavior: return VOTLocalized(@"BEHAVIOR_FOOTER");
+        case VOTSettingsSectionOffline: return VOTLocalized(@"OFFLINE_FOOTER");
         case VOTSettingsSectionDiagnostics: return VOTLocalized(@"LOG_FOOTER");
         case VOTSettingsSectionAbout: return VOTLocalized(@"ABOUT_FOOTER");
         default: return nil;
@@ -331,10 +342,59 @@ typedef NS_ENUM(NSInteger, VOTSettingsSection) {
     return cell;
 }
 
+- (NSString *)cacheSummaryText {
+    NSUInteger count = [[VOTOfflineCache shared] cachedItemCount];
+    if (count == 0) return VOTLocalized(@"CACHE_EMPTY");
+    NSString *size = [NSByteCountFormatter stringFromByteCount:(long long)[[VOTOfflineCache shared] totalCacheSize] countStyle:NSByteCountFormatterCountStyleFile];
+    return [NSString stringWithFormat:@"%lu · %@", (unsigned long)count, size];
+}
+
+- (void)startExportMode:(VOTExportMode)mode sourceCell:(UITableViewCell *)cell {
+    if (!self.exportHandler || self.exporting) return;
+    self.exporting = YES;
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:VOTSettingsSectionNow] withRowAnimation:UITableViewRowAnimationNone];
+    __weak VOTSettingsViewController *weakSelf = self;
+    self.exportHandler(mode, ^(NSURL *fileURL, NSError *error) {
+        VOTSettingsViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.exporting = NO;
+        [strongSelf.tableView reloadSections:[NSIndexSet indexSetWithIndex:VOTSettingsSectionNow] withRowAnimation:UITableViewRowAnimationNone];
+        if (!fileURL) {
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:VOTLocalized(@"SAVE_TRANSLATION")
+                                                                           message:error.localizedDescription ?: VOTLocalized(@"EXPORT_FAILED")
+                                                                    preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            [strongSelf presentViewController:alert animated:YES completion:nil];
+            return;
+        }
+        UIActivityViewController *activity = [[UIActivityViewController alloc] initWithActivityItems:@[fileURL] applicationActivities:nil];
+        activity.popoverPresentationController.sourceView = cell ?: strongSelf.view;
+        activity.popoverPresentationController.sourceRect = cell ? cell.bounds : strongSelf.view.bounds;
+        activity.completionWithItemsHandler = ^(UIActivityType activityType, BOOL completed, NSArray *returnedItems, NSError *activityError) {
+            [[NSFileManager defaultManager] removeItemAtURL:fileURL error:nil];
+        };
+        [strongSelf presentViewController:activity animated:YES completion:nil];
+    });
+}
+
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     switch (indexPath.section) {
         case VOTSettingsSectionNow:
-            return [self translationToggleCell];
+            if (indexPath.row == 0) return [self translationToggleCell];
+            {
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+                cell.textLabel.text = self.exporting ? VOTLocalized(@"EXPORTING") : VOTLocalized(@"SAVE_TRANSLATION");
+                cell.textLabel.textColor = self.exporting ? [UIColor secondaryLabelColor] : self.view.tintColor;
+                if (self.exporting) {
+                    UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+                    [spinner startAnimating];
+                    cell.accessoryView = spinner;
+                    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                } else {
+                    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+                }
+                return cell;
+            }
         case VOTSettingsSectionLanguage:
             switch (indexPath.row) {
                 case 0: return [self valueCellWithTitle:VOTLocalized(@"MY_LANGUAGE") value:VOTLanguageName(VOTResponseLang())];
@@ -372,6 +432,20 @@ typedef NS_ENUM(NSInteger, VOTSettingsSection) {
             return indexPath.row == 0
                 ? [self sliderCellWithTitle:VOTLocalized(@"ORIGINAL_VOLUME") key:VOTOriginalVolumeKey value:VOTOriginalVolume()]
                 : [self sliderCellWithTitle:VOTLocalized(@"TRANSLATION_VOLUME") key:VOTTranslationVolumeKey value:VOTTranslationVolume()];
+        case VOTSettingsSectionOffline:
+            switch (indexPath.row) {
+                case 0: return [self switchCellWithTitle:VOTLocalized(@"OFFLINE_CACHE") key:VOTOfflineCacheKey];
+                case 1: return [self switchCellWithTitle:VOTLocalized(@"PREFETCH_OFFLINE") key:VOTPrefetchOfflineKey];
+                default: {
+                    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+                    cell.textLabel.text = VOTLocalized(@"CLEAR_CACHE");
+                    cell.detailTextLabel.text = [self cacheSummaryText];
+                    BOOL hasItems = [[VOTOfflineCache shared] cachedItemCount] > 0;
+                    cell.textLabel.textColor = hasItems ? [UIColor systemRedColor] : [UIColor secondaryLabelColor];
+                    cell.selectionStyle = hasItems ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
+                    return cell;
+                }
+            }
         case VOTSettingsSectionDiagnostics:
             return [self valueCellWithTitle:VOTLocalized(@"LOG") value:nil];
         default: {
@@ -402,6 +476,43 @@ typedef NS_ENUM(NSInteger, VOTSettingsSection) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == VOTSettingsSectionNow && indexPath.row == 1) {
+        if (self.exporting || !self.exportHandler) return;
+        UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+        NSString *mixHint = [NSString stringWithFormat:VOTLocalized(@"SAVE_TRANSLATION_MIX_HINT"),
+                             (int)lroundf(VOTOriginalVolume() * 100),
+                             (int)lroundf(VOTTranslationVolume() * 100)];
+        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:VOTLocalized(@"SAVE_TRANSLATION")
+                                                                       message:mixHint
+                                                                preferredStyle:UIAlertControllerStyleActionSheet];
+        [sheet addAction:[UIAlertAction actionWithTitle:VOTLocalized(@"SAVE_TRANSLATION_ONLY") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [self startExportMode:VOTExportModeTranslationOnly sourceCell:cell];
+        }]];
+        [sheet addAction:[UIAlertAction actionWithTitle:VOTLocalized(@"SAVE_TRANSLATION_MIX") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [self startExportMode:VOTExportModeMixedAudio sourceCell:cell];
+        }]];
+        [sheet addAction:[UIAlertAction actionWithTitle:VOTLocalized(@"CANCEL") style:UIAlertActionStyleCancel handler:nil]];
+        sheet.popoverPresentationController.sourceView = cell;
+        sheet.popoverPresentationController.sourceRect = cell.bounds;
+        [self presentViewController:sheet animated:YES completion:nil];
+        return;
+    }
+    if (indexPath.section == VOTSettingsSectionOffline && indexPath.row == 2) {
+        if ([[VOTOfflineCache shared] cachedItemCount] == 0) return;
+        UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:VOTLocalized(@"CLEAR_CACHE")
+                                                                       message:[self cacheSummaryText]
+                                                                preferredStyle:UIAlertControllerStyleActionSheet];
+        [sheet addAction:[UIAlertAction actionWithTitle:VOTLocalized(@"CLEAR_CACHE_CONFIRM") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+            [[VOTOfflineCache shared] clearCache];
+            [tableView reloadSections:[NSIndexSet indexSetWithIndex:VOTSettingsSectionOffline] withRowAnimation:UITableViewRowAnimationAutomatic];
+        }]];
+        [sheet addAction:[UIAlertAction actionWithTitle:VOTLocalized(@"CANCEL") style:UIAlertActionStyleCancel handler:nil]];
+        sheet.popoverPresentationController.sourceView = cell;
+        sheet.popoverPresentationController.sourceRect = cell.bounds;
+        [self presentViewController:sheet animated:YES completion:nil];
+        return;
+    }
     if (indexPath.section == VOTSettingsSectionDiagnostics) {
         [self.navigationController pushViewController:[VOTLogViewController new] animated:YES];
         return;

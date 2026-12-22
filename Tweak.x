@@ -20,8 +20,12 @@
 #import <YouTubeHeader/YTSettingsViewController.h>
 #import <YouTubeHeader/YTSingleVideoController.h>
 #import <YouTubeHeader/YTSingleVideoTime.h>
+#import "Sources/VOTAudioExporter.h"
 #import "Sources/VOTAudioPlayer.h"
 #import "Sources/VOTLanguage.h"
+#import "Sources/VOTLog.h"
+#import "Sources/VOTOfflineCache.h"
+#import "Sources/VOTOfflinePrefetcher.h"
 #import "Sources/VOTSettings.h"
 #import "Sources/VOTSettingsViewController.h"
 #import "Sources/VOTTranslator.h"
@@ -122,6 +126,14 @@ static float ScaledOriginalVolume(id output, float volume) {
     return volume * originalVolumeFactor;
 }
 
+static void ApplyOriginalVolumeToOutput(id output) {
+    if (!output || [VOTAudioPlayer isTranslationPlayer:output] || ![output respondsToSelector:@selector(setVolume:)]) return;
+    TrackOriginalAudioOutput(output);
+    NSNumber *base = objc_getAssociatedObject(output, kBaseVolumeKey);
+    // Goes through our setVolume: hook, which applies the factor
+    [(AVPlayer *)output setVolume:base ? base.floatValue : 1];
+}
+
 static void SetOriginalVolumeFactor(float factor) {
     if (fabsf(originalVolumeFactor - factor) < 0.001f) return;
     originalVolumeFactor = factor;
@@ -131,10 +143,7 @@ static void SetOriginalVolumeFactor(float factor) {
         snapshot = outputs.allObjects;
     }
     for (id output in snapshot) {
-        if ([VOTAudioPlayer isTranslationPlayer:output] || ![output respondsToSelector:@selector(setVolume:)]) continue;
-        NSNumber *base = objc_getAssociatedObject(output, kBaseVolumeKey);
-        // Goes through our setVolume: hook, which applies the factor
-        [(AVPlayer *)output setVolume:base ? base.floatValue : 1];
+        ApplyOriginalVolumeToOutput(output);
     }
 }
 
@@ -258,6 +267,25 @@ static void RefreshButtons(void);
 @property (nonatomic, assign) CFTimeInterval lastTick;
 @property (nonatomic, assign) CFTimeInterval lastAdvance;
 @property (nonatomic, assign) CFTimeInterval tickInterval;
+@property (nonatomic, strong) NSURL *currentAudioURL;
+@property (nonatomic, strong) NSURL *currentLocalAudioURL;
+@property (nonatomic, assign) BOOL playingFromCache;
+
+// Offline player integration (YTKACE Downloads)
+@property (nonatomic, weak) id offlineSession;
+@property (nonatomic, weak) AVPlayer *offlineAVPlayer;
+@property (nonatomic, strong) id offlineTimeObserver;
+@property (nonatomic, strong) NSURL *offlineFileURL;
+@property (nonatomic, copy) NSString *offlineVideoID;
+@property (nonatomic, assign) BOOL inOfflineMode;
+- (void)detachOfflinePlayer;
+- (void)attachToOfflineSession:(id)session;
+- (void)setOfflineTranslationOn:(BOOL)on;
+- (void)toggleOffline;
+- (void)startOfflineForVideoID:(NSString *)videoID automatic:(BOOL)automatic;
+- (void)syncOfflineAudio;
+- (VOTTranslationState)translationStateForOffline;
+- (void)presentSettingsForOfflineFromView:(UIView *)view;
 @end
 
 @implementation YouVOTController
@@ -276,7 +304,12 @@ static void RefreshButtons(void);
     if (self) {
         _audio = [VOTAudioPlayer new];
         _tickInterval = 0.25;
-        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(settingsDidChange:) name:VOTSettingsDidChangeNotification object:nil];
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserver:self selector:@selector(settingsDidChange:) name:VOTSettingsDidChangeNotification object:nil];
+        [nc addObserver:self selector:@selector(offlinePlaybackDidChange:) name:@"YTKACEDownloadPlaybackDidChangeNotification" object:nil];
+        [nc addObserver:self selector:@selector(offlinePlaybackDidStop:) name:@"YTKACEDownloadPlaybackDidStopNotification" object:nil];
+        [nc addObserver:self selector:@selector(offlinePlayerItemTimeJumped:) name:AVPlayerItemTimeJumpedNotification object:nil];
+        [nc addObserver:self selector:@selector(applicationDidEnterBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
     }
     return self;
 }
@@ -306,8 +339,10 @@ static void RefreshButtons(void);
 - (NSString *)translationStatusForPlayer:(YTPlayerViewController *)player {
     switch ([self translationStateForPlayer:player]) {
         case VOTTranslationStateNoVideo: return LOC(@"NO_VIDEO");
-        case VOTTranslationStateOn:
-            return [NSString stringWithFormat:@"%@ · %@", LOC(@"STATUS_PLAYING"), LOC(self.playingLively ? @"VOICE_LIVELY" : @"VOICE_STANDARD")];
+        case VOTTranslationStateOn: {
+            NSString *playingLabel = LOC(self.playingFromCache ? @"STATUS_PLAYING_OFFLINE" : @"STATUS_PLAYING");
+            return [NSString stringWithFormat:@"%@ · %@", playingLabel, LOC(self.playingLively ? @"VOICE_LIVELY" : @"VOICE_STANDARD")];
+        }
         case VOTTranslationStateLoading:
             return self.waitingMinutes > 0 ? [NSString stringWithFormat:LOC(@"WAITING_MINUTES"), (long)self.waitingMinutes] : LOC(@"STATUS_LOADING");
         case VOTTranslationStateOff: {
@@ -317,6 +352,57 @@ static void RefreshButtons(void);
         }
     }
     return nil;
+}
+
+- (VOTTranslationState)translationStateForOffline {
+    if (!self.offlineVideoID.length) return VOTTranslationStateNoVideo;
+    if (!self.inOfflineMode || ![self.offlineVideoID isEqualToString:self.videoID]) return VOTTranslationStateOff;
+    return self.state == YouVOTStateOn ? VOTTranslationStateOn : self.state == YouVOTStateLoading ? VOTTranslationStateLoading : VOTTranslationStateOff;
+}
+
+- (NSString *)translationStatusForOffline {
+    switch ([self translationStateForOffline]) {
+        case VOTTranslationStateNoVideo: return LOC(@"NO_VIDEO");
+        case VOTTranslationStateOn: {
+            NSString *playingLabel = LOC(self.playingFromCache ? @"STATUS_PLAYING_OFFLINE" : @"STATUS_PLAYING");
+            return [NSString stringWithFormat:@"%@ · %@", playingLabel, LOC(self.playingLively ? @"VOICE_LIVELY" : @"VOICE_STANDARD")];
+        }
+        case VOTTranslationStateLoading:
+            return self.waitingMinutes > 0 ? [NSString stringWithFormat:LOC(@"WAITING_MINUTES"), (long)self.waitingMinutes] : LOC(@"STATUS_LOADING");
+        case VOTTranslationStateOff:
+            if (self.statusNote && [self.offlineVideoID isEqualToString:self.statusNoteVideoID]) return self.statusNote;
+            return LOC(@"STATUS_OFF");
+    }
+    return nil;
+}
+
+- (BOOL)canExportForVideoID:(NSString *)videoID {
+    if (!videoID.length) return NO;
+    if ([videoID isEqualToString:self.videoID] && (self.currentLocalAudioURL || self.currentAudioURL)) return YES;
+    return [[VOTOfflineCache shared] hasCachedTranslationForVideoID:videoID responseLang:VOTResponseLang()];
+}
+
+- (void)exportForVideoID:(NSString *)videoID title:(NSString *)title offlineMediaURL:(NSURL *)offlineMediaURL mode:(VOTExportMode)mode completion:(void (^)(NSURL *fileURL, NSError *error))completion {
+    NSString *lang = VOTResponseLang();
+    NSURL *localURL = nil;
+    NSURL *remoteURL = nil;
+    if ([videoID isEqualToString:self.videoID]) {
+        localURL = self.currentLocalAudioURL;
+        remoteURL = self.currentAudioURL;
+    }
+    if (!localURL) {
+        localURL = [[VOTOfflineCache shared] cachedFileURLForVideoID:videoID responseLang:lang livelyVoice:VOTLivelyVoice() allowVoiceFallback:YES matchedLively:NULL];
+    }
+    [VOTAudioExporter exportTranslationForVideoID:videoID
+                                            title:title
+                                     responseLang:lang
+                                   remoteAudioURL:remoteURL
+                                    localAudioURL:localURL
+                                  offlineMediaURL:offlineMediaURL
+                                             mode:mode
+                                   originalVolume:VOTOriginalVolume()
+                                translationVolume:VOTTranslationVolume()
+                                       completion:completion];
 }
 
 // The switch in the settings: a manual "off" only applies to this video, auto-translate stays on
@@ -350,6 +436,40 @@ static void RefreshButtons(void);
     settings.currentVideoLanguageProvider = ^NSString * {
         return weakSelf.currentVideoLanguage;
     };
+    settings.canExportProvider = ^BOOL {
+        NSString *videoID = VideoIDOfPlayer(weakPlayer);
+        return [weakSelf canExportForVideoID:videoID];
+    };
+    settings.exportHandler = ^(VOTExportMode mode, void (^completion)(NSURL *fileURL, NSError *error)) {
+        YTPlayerViewController *strongPlayer = weakPlayer;
+        NSString *videoID = VideoIDOfPlayer(strongPlayer);
+        NSString *title = VideoLanguageOfPlayer(strongPlayer, videoID).title;
+        [weakSelf exportForVideoID:videoID title:title offlineMediaURL:nil mode:mode completion:completion];
+    };
+    [settings presentFromViewController:TopViewController(view)];
+}
+
+- (void)presentSettingsForOfflineFromView:(UIView *)view {
+    VOTSettingsViewController *settings = [VOTSettingsViewController new];
+    __weak YouVOTController *weakSelf = self;
+    settings.translationStateProvider = ^VOTTranslationState {
+        return [weakSelf translationStateForOffline];
+    };
+    settings.translationStatusProvider = ^NSString * {
+        return [weakSelf translationStatusForOffline];
+    };
+    settings.translationToggleHandler = ^(BOOL on) {
+        [weakSelf setOfflineTranslationOn:on];
+    };
+    settings.canExportProvider = ^BOOL {
+        return [weakSelf canExportForVideoID:weakSelf.offlineVideoID];
+    };
+    settings.exportHandler = ^(VOTExportMode mode, void (^completion)(NSURL *fileURL, NSError *error)) {
+        NSString *videoID = weakSelf.offlineVideoID;
+        NSURL *fileURL = weakSelf.offlineFileURL;
+        NSString *title = fileURL.lastPathComponent.stringByDeletingPathExtension;
+        [weakSelf exportForVideoID:videoID title:title offlineMediaURL:fileURL mode:mode completion:completion];
+    };
     [settings presentFromViewController:TopViewController(view)];
 }
 
@@ -378,17 +498,38 @@ static void RefreshButtons(void);
 }
 
 - (void)startForPlayer:(YTPlayerViewController *)player videoID:(NSString *)videoID automatic:(BOOL)automatic {
+    if (self.inOfflineMode) [self detachOfflinePlayer];
     [self stop];
     self.player = player;
     self.videoID = videoID;
     self.automatic = automatic;
     self.playingLively = NO;
+    self.playingFromCache = NO;
     self.waitingMinutes = 0;
     self.statusNote = nil;
     self.announcedWaiting = NO;
     self.announcedPlaying = NO;
     self.state = YouVOTStateLoading;
     [self ensureWatchdog];
+
+    BOOL cachedLively = NO;
+    NSURL *cachedURL = [[VOTOfflineCache shared] cachedFileURLForVideoID:videoID
+                                                            responseLang:VOTResponseLang()
+                                                             livelyVoice:VOTLivelyVoice()
+                                                      allowVoiceFallback:NO
+                                                           matchedLively:&cachedLively];
+    if (cachedURL) {
+        self.currentLocalAudioURL = cachedURL;
+        self.playingFromCache = YES;
+        self.playingLively = cachedLively;
+        [self.audio loadURL:cachedURL];
+        self.state = YouVOTStateOn;
+        [self applyVolumes];
+        if (!automatic) ShowHUD(LOC(@"TRANSLATION_ENABLED_OFFLINE"));
+        [self syncAudio];
+        return;
+    }
+
     double duration = [player currentVideoTotalMediaTime];
     if (duration > 0) [self launchTranslatorWithDuration:duration];
     else self.pendingStart = YES; // duration is unknown until the video loads
@@ -423,13 +564,33 @@ static void RefreshButtons(void);
     [self.audio stop];
     self.pendingStart = NO;
     self.videoID = nil;
+    self.currentAudioURL = nil;
+    self.currentLocalAudioURL = nil;
+    self.playingFromCache = NO;
     [self.watchdog invalidate];
     self.watchdog = nil;
     SetOriginalVolumeFactor(1);
+    if (self.offlineAVPlayer) ApplyOriginalVolumeToOutput(self.offlineAVPlayer);
     self.state = YouVOTStateOff;
 }
 
+- (void)detachOfflinePlayer {
+    if (self.offlineTimeObserver && self.offlineAVPlayer) {
+        [self.offlineAVPlayer removeTimeObserver:self.offlineTimeObserver];
+    }
+    self.offlineTimeObserver = nil;
+    self.offlineAVPlayer = nil;
+    self.offlineSession = nil;
+    self.offlineFileURL = nil;
+    self.offlineVideoID = nil;
+    self.inOfflineMode = NO;
+}
+
 - (void)restartIfActive {
+    if (self.inOfflineMode) {
+        if (self.isActive && self.offlineVideoID.length) [self startOfflineForVideoID:self.offlineVideoID automatic:self.automatic];
+        return;
+    }
     YTPlayerViewController *player = self.player;
     NSString *videoID = self.videoID;
     BOOL automatic = self.automatic;
@@ -438,7 +599,10 @@ static void RefreshButtons(void);
 
 - (void)applyVolumes {
     self.audio.volume = VOTTranslationVolume();
-    if (self.state == YouVOTStateOn) SetOriginalVolumeFactor(VOTOriginalVolume());
+    if (self.state == YouVOTStateOn) {
+        SetOriginalVolumeFactor(VOTOriginalVolume());
+        if (self.offlineAVPlayer) ApplyOriginalVolumeToOutput(self.offlineAVPlayer);
+    }
 }
 
 - (void)settingsDidChange:(NSNotification *)notification {
@@ -460,6 +624,10 @@ static void RefreshButtons(void);
 
 - (void)playerDidActivateVideo:(YTPlayerViewController *)player {
     if (IsInlinePlayer(player)) return;
+    if (self.inOfflineMode) {
+        [self stop];
+        [self detachOfflinePlayer];
+    }
     self.mainPlayer = player;
     NSString *videoID = VideoIDOfPlayer(player);
     if (!videoID) return;
@@ -501,9 +669,191 @@ static void RefreshButtons(void);
     if (self.watchdog) return;
     __weak YouVOTController *weakSelf = self;
     self.watchdog = [NSTimer timerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
-        [weakSelf syncAudio];
+        if (weakSelf.inOfflineMode) [weakSelf syncOfflineAudio];
+        else [weakSelf syncAudio];
     }];
     [[NSRunLoop mainRunLoop] addTimer:self.watchdog forMode:NSRunLoopCommonModes];
+}
+
+#pragma mark Offline player (YTKACE Downloads)
+
+- (void)attachToOfflineSession:(id)session {
+    if (!session) return;
+    NSURL *fileURL = nil;
+    AVPlayer *avPlayer = nil;
+    @try {
+        fileURL = [session valueForKey:@"currentURL"];
+        avPlayer = [session valueForKey:@"player"];
+    } @catch (id ex) {
+        return;
+    }
+    if (![fileURL isKindOfClass:[NSURL class]] || ![avPlayer isKindOfClass:[AVPlayer class]]) return;
+
+    NSString *videoID = VOTYTKACEVideoIDForFileURL(fileURL);
+    NSURL *prevFileURL = self.offlineFileURL;
+    self.offlineSession = session;
+    self.offlineFileURL = fileURL;
+    self.inOfflineMode = YES;
+
+    if (self.offlineAVPlayer != avPlayer) {
+        if (self.offlineTimeObserver && self.offlineAVPlayer) {
+            [self.offlineAVPlayer removeTimeObserver:self.offlineTimeObserver];
+        }
+        self.offlineAVPlayer = avPlayer;
+        TrackOriginalAudioOutput(avPlayer);
+        __weak YouVOTController *weakSelf = self;
+        self.offlineTimeObserver = [avPlayer addPeriodicTimeObserverForInterval:CMTimeMakeWithSeconds(0.25, 600)
+                                                                        queue:dispatch_get_main_queue()
+                                                                   usingBlock:^(CMTime time) {
+            [weakSelf syncOfflineAudio];
+        }];
+    }
+
+    if ([fileURL isEqual:prevFileURL] && (videoID == self.offlineVideoID || [videoID isEqualToString:self.offlineVideoID])) {
+        [self syncOfflineAudio];
+        RefreshButtons();
+        return;
+    }
+
+    self.offlineVideoID = videoID;
+    if (![videoID isEqualToString:self.dismissedVideoID]) self.dismissedVideoID = nil;
+    [self stop];
+    if (videoID.length && !self.dismissedVideoID) {
+        if ([[VOTOfflineCache shared] hasCachedTranslationForVideoID:videoID responseLang:VOTResponseLang()]) {
+            [self startOfflineForVideoID:videoID automatic:YES];
+        }
+    }
+    RefreshButtons();
+}
+
+- (void)offlinePlaybackDidChange:(NSNotification *)notification {
+    [self attachToOfflineSession:notification.object];
+}
+
+- (void)offlinePlaybackDidStop:(NSNotification *)notification {
+    if (!self.inOfflineMode) return;
+    [self stop];
+    [self detachOfflinePlayer];
+    RefreshButtons();
+}
+
+- (void)offlinePlayerItemTimeJumped:(NSNotification *)notification {
+    if (!self.inOfflineMode || self.state != YouVOTStateOn) return;
+    if (notification.object && notification.object == self.offlineAVPlayer.currentItem) {
+        [self syncOfflineAudio];
+    }
+}
+
+- (void)applicationDidEnterBackground:(NSNotification *)notification {
+    if (!self.inOfflineMode || self.state != YouVOTStateOn) return;
+    __weak YouVOTController *weakSelf = self;
+    for (NSNumber *delay in @[@0.2, @0.6]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf syncOfflineAudio];
+        });
+    }
+}
+
+- (void)setOfflineTranslationOn:(BOOL)on {
+    NSString *videoID = self.offlineVideoID;
+    if (!videoID.length) return;
+    BOOL activeHere = self.inOfflineMode && self.isActive && [videoID isEqualToString:self.videoID];
+    if (on == activeHere) return;
+    if (on) {
+        self.dismissedVideoID = nil;
+        [self startOfflineForVideoID:videoID automatic:NO];
+    } else {
+        self.dismissedVideoID = videoID;
+        [self stop];
+    }
+}
+
+- (void)toggleOffline {
+    NSString *videoID = self.offlineVideoID;
+    if (self.inOfflineMode && self.isActive && (!videoID.length || [videoID isEqualToString:self.videoID])) {
+        self.dismissedVideoID = self.videoID;
+        [self stop];
+        ShowHUD(LOC(@"TRANSLATION_DISABLED"));
+        return;
+    }
+    if (!videoID.length) {
+        ShowHUD(LOC(@"NO_VIDEO"));
+        return;
+    }
+    self.dismissedVideoID = nil;
+    [self startOfflineForVideoID:videoID automatic:NO];
+}
+
+- (void)startOfflineForVideoID:(NSString *)videoID automatic:(BOOL)automatic {
+    [self stop];
+    self.inOfflineMode = YES;
+    self.videoID = videoID;
+    self.automatic = automatic;
+    self.playingLively = NO;
+    self.playingFromCache = NO;
+    self.waitingMinutes = 0;
+    self.statusNote = nil;
+    self.announcedWaiting = NO;
+    self.announcedPlaying = NO;
+    self.state = YouVOTStateLoading;
+    [self ensureWatchdog];
+
+    BOOL cachedLively = NO;
+    NSURL *cachedURL = [[VOTOfflineCache shared] cachedFileURLForVideoID:videoID
+                                                            responseLang:VOTResponseLang()
+                                                             livelyVoice:VOTLivelyVoice()
+                                                      allowVoiceFallback:YES
+                                                           matchedLively:&cachedLively];
+    if (cachedURL) {
+        self.currentLocalAudioURL = cachedURL;
+        self.playingFromCache = YES;
+        self.playingLively = cachedLively;
+        [self.audio loadURL:cachedURL];
+        self.state = YouVOTStateOn;
+        [self applyVolumes];
+        if (!automatic) ShowHUD(LOC(@"TRANSLATION_ENABLED_OFFLINE"));
+        [self syncOfflineAudio];
+        return;
+    }
+
+    if (automatic) {
+        [self stop];
+        return;
+    }
+
+    ShowHUD(LOC(@"TRANSLATING"));
+    double duration = CMTimeGetSeconds(self.offlineAVPlayer.currentItem.asset.duration);
+    if (!isfinite(duration) || duration <= 0) duration = 341.0;
+    VOTVideoLanguage *videoLang = [VOTVideoLanguage new];
+    videoLang.title = self.offlineFileURL.lastPathComponent.stringByDeletingPathExtension;
+    NSMutableSet *skip = [NSMutableSet setWithObject:VOTResponseLang()];
+    VOTTranslator *translator = [[VOTTranslator alloc] initWithVideoID:videoID
+                                                              duration:duration
+                                                           requestLang:VOTRequestLang()
+                                                          responseLang:VOTResponseLang()
+                                                         videoLanguage:videoLang
+                                                         skipLanguages:skip
+                                                             automatic:NO
+                                                           livelyVoice:VOTLivelyVoice()
+                                                            oauthToken:VOTAccountToken()
+                                                           uploadAudio:VOTUploadAudio()];
+    translator.delegate = self;
+    self.translator = translator;
+    [translator start];
+}
+
+- (void)syncOfflineAudio {
+    if (!self.inOfflineMode || self.state != YouVOTStateOn) return;
+    AVPlayer *avPlayer = self.offlineAVPlayer;
+    if (!avPlayer || !avPlayer.currentItem) {
+        [self.audio pause];
+        return;
+    }
+    float rate = avPlayer.rate;
+    BOOL playing = rate > 0.01f && avPlayer.timeControlStatus == AVPlayerTimeControlStatusPlaying;
+    double videoTime = CMTimeGetSeconds(avPlayer.currentTime);
+    if (!isfinite(videoTime) || videoTime < 0) return;
+    [self.audio syncWithVideoTime:videoTime rate:(rate > 0.01f ? rate : 1.0f) playing:playing];
 }
 
 - (void)syncAudio {
@@ -545,6 +895,8 @@ static void RefreshButtons(void);
 
 - (void)translator:(VOTTranslator *)translator didReceiveAudioURL:(NSURL *)url complete:(BOOL)complete livelyVoice:(BOOL)livelyVoice {
     if (translator != self.translator) return;
+    self.currentAudioURL = url;
+    self.playingFromCache = NO;
     [self.audio loadURL:url];
     self.playingLively = livelyVoice;
     self.state = YouVOTStateOn;
@@ -556,7 +908,22 @@ static void RefreshButtons(void);
         if (livelyVoice) message = [NSString stringWithFormat:@"%@ · %@", message, LOC(@"LIVELY_ON")];
         ShowHUD(message);
     }
-    [self syncAudio];
+    if (self.inOfflineMode) [self syncOfflineAudio];
+    else [self syncAudio];
+
+    if (complete && VOTOfflineCacheEnabled()) {
+        NSString *videoID = translator.videoID;
+        NSString *lang = VOTResponseLang();
+        __weak YouVOTController *weakSelf = self;
+        [[VOTOfflineCache shared] cacheAudioFromURL:url videoID:videoID responseLang:lang livelyVoice:livelyVoice completion:^(NSURL *localURL, NSError *error) {
+            YouVOTController *strongSelf = weakSelf;
+            if (!strongSelf || !localURL) return;
+            if ([strongSelf.videoID isEqualToString:videoID]) {
+                strongSelf.currentLocalAudioURL = localURL;
+                [strongSelf postStateChange];
+            }
+        }];
+    }
 }
 
 - (void)translator:(VOTTranslator *)translator didFallBackToStandardVoice:(VOTVoiceFallback)reason {
@@ -806,6 +1173,26 @@ static void SetBottomButtonAlpha(YTInlinePlayerBarContainerView *self, CGFloat a
     if (!VOTButtonOnTop()) OverlayButton(self).alpha = alpha;
 }
 
+static NSHashTable *OfflineButtons(void) {
+    static NSHashTable *buttons;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        buttons = [NSHashTable weakObjectsHashTable];
+    });
+    return buttons;
+}
+
+static void UpdateOfflineButton(UIButton *button) {
+    YouVOTState state = YouVOTStateOff;
+    switch ([[YouVOTController shared] translationStateForOffline]) {
+        case VOTTranslationStateOn: state = YouVOTStateOn; break;
+        case VOTTranslationStateLoading: state = YouVOTStateLoading; break;
+        default: break;
+    }
+    [button setImage:ButtonImageForState(state, 20) forState:UIControlStateNormal];
+    button.hidden = !([YouVOTController shared].offlineVideoID.length > 0);
+}
+
 static void RefreshButtons(void) {
     UIImage *image = ButtonImage();
     for (UIView *host in ButtonHosts().allObjects) {
@@ -815,7 +1202,83 @@ static void RefreshButtons(void) {
         [host setNeedsLayout];
     }
     for (YouVOTShortsButton *button in ShortsButtons().allObjects) UpdateShortsButton(button);
+    for (UIButton *button in OfflineButtons().allObjects) UpdateOfflineButton(button);
 }
+
+@interface YouVOTController (OfflineButtons)
+- (void)offlineButtonTapped:(UIButton *)button;
+- (void)offlineButtonLongPressed:(UILongPressGestureRecognizer *)gesture;
+@end
+
+@implementation YouVOTController (OfflineButtons)
+
+- (void)offlineButtonTapped:(UIButton *)button {
+    [self presentSettingsForOfflineFromView:button];
+}
+
+- (void)offlineButtonLongPressed:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+    [self toggleOffline];
+}
+
+@end
+
+static const void *kOfflineButtonKey = &kOfflineButtonKey;
+
+static void EnsureOfflineButton(UIViewController *controller) {
+    if (!controller || !controller.isViewLoaded) return;
+    @try {
+        id session = [controller valueForKey:@"session"];
+        if (session && ![YouVOTController shared].inOfflineMode) {
+            [[YouVOTController shared] attachToOfflineSession:session];
+        }
+    } @catch (id ex) {}
+
+    UIButton *button = objc_getAssociatedObject(controller, kOfflineButtonKey);
+    if (!button) {
+        UIButton *captionButton = nil;
+        @try {
+            captionButton = [controller valueForKey:@"captionButton"];
+        } @catch (id ex) {}
+        if (![captionButton isKindOfClass:[UIButton class]]) return;
+        UIView *parent = captionButton.superview;
+        if (![parent isKindOfClass:[UIStackView class]]) return;
+        UIStackView *stack = (UIStackView *)parent;
+        NSUInteger index = [stack.arrangedSubviews indexOfObject:captionButton];
+        if (index == NSNotFound) index = stack.arrangedSubviews.count;
+
+        button = [UIButton buttonWithType:UIButtonTypeCustom];
+        button.translatesAutoresizingMaskIntoConstraints = NO;
+        button.accessibilityLabel = @"Voice-over translation";
+        [button addTarget:[YouVOTController shared] action:@selector(offlineButtonTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [button addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:[YouVOTController shared] action:@selector(offlineButtonLongPressed:)]];
+        [button.widthAnchor constraintEqualToConstant:44.0].active = YES;
+        [button.heightAnchor constraintEqualToConstant:44.0].active = YES;
+        [stack insertArrangedSubview:button atIndex:index];
+        objc_setAssociatedObject(controller, kOfflineButtonKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [OfflineButtons() addObject:button];
+    }
+    UpdateOfflineButton(button);
+}
+
+%group YTKACEOffline
+
+%hook YTKACEDownloadPlayerController
+
+- (void)viewDidLoad {
+    %orig;
+    EnsureOfflineButton((UIViewController *)(id)self);
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    EnsureOfflineButton((UIViewController *)(id)self);
+}
+
+%end
+
+%end
 
 %group Shorts
 
@@ -1193,4 +1656,18 @@ static void RefreshButtons(void) {
     %init(Shorts);
     %init(Player);
     %init(Ducking);
+    if (objc_getClass("YTKACEDownloadPlayerController")) {
+        %init(YTKACEOffline);
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        (void)[YouVOTController shared];
+    });
+    [VOTOfflinePrefetcher shared].onPrefetched = ^(NSString *videoID) {
+        ShowHUD(LOC(@"TRANSLATION_SAVED_OFFLINE"));
+        YouVOTController *controller = [YouVOTController shared];
+        if (controller.inOfflineMode && !controller.isActive && [controller.offlineVideoID isEqualToString:videoID] && ![videoID isEqualToString:controller.dismissedVideoID]) {
+            [controller startOfflineForVideoID:videoID automatic:YES];
+        }
+    };
+    [[VOTOfflinePrefetcher shared] startObserving];
 }

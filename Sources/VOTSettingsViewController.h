@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import "VOTAudioExporter.h"
 
 typedef NS_ENUM(NSInteger, VOTTranslationState) {
     VOTTranslationStateNoVideo = -1,
@@ -15,6 +16,9 @@ typedef NS_ENUM(NSInteger, VOTTranslationState) {
 @property (nonatomic, copy) VOTTranslationState (^translationStateProvider)(void);
 @property (nonatomic, copy) NSString *(^translationStatusProvider)(void);
 @property (nonatomic, copy) void (^translationToggleHandler)(BOOL on);
+// Optional export action for saving the translation to Files (MP3 or mixed M4A)
+@property (nonatomic, copy) BOOL (^canExportProvider)(void);
+@property (nonatomic, copy) void (^exportHandler)(VOTExportMode mode, void (^completion)(NSURL *fileURL, NSError *error));
 // Overrides currentVideoLanguage, so the row appears as soon as the language is detected
 @property (nonatomic, copy) NSString *(^currentVideoLanguageProvider)(void);
 - (void)presentFromViewController:(UIViewController *)presenter;

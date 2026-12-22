@@ -78,12 +78,17 @@ static NSString *const kVOTInnerTubeUserAgent = @"com.google.android.apps.youtub
     return json ? [self audioFormatFromPlayerResponse:json error:error] : nil;
 }
 
-- (VOTYouTubeAudioFormat *)audioFormatFromPlayerResponse:(NSDictionary *)json error:(NSError **)error {
+- (VOTYouTubeAudioFormat *)mp4AudioFormatForVideoID:(NSString *)videoID error:(NSError **)error {
+    NSDictionary *json = [self playerResponseForVideoID:videoID error:error];
+    return json ? [self mp4AudioFormatFromPlayerResponse:json error:error] : nil;
+}
 
+- (VOTYouTubeAudioFormat *)selectAudioFormatFromPlayerResponse:(NSDictionary *)json mp4Only:(BOOL)mp4Only preferHighest:(BOOL)preferHighest error:(NSError **)error {
+    NSString *requiredPrefix = mp4Only ? @"audio/mp4" : @"audio/";
     NSMutableArray<NSDictionary *> *candidates = [NSMutableArray array];
     for (NSDictionary *format in json[@"streamingData"][@"adaptiveFormats"]) {
         if (![format isKindOfClass:[NSDictionary class]]) continue;
-        if (![format[@"mimeType"] hasPrefix:@"audio/"] || ![format[@"url"] length]) continue;
+        if (![format[@"mimeType"] hasPrefix:requiredPrefix] || ![format[@"url"] length]) continue;
         // Skip dynamic range compressed variants, like the extension's isDrcAudioFormat()
         if ([format[@"isDrc"] boolValue] || [format[@"xtags"] containsString:@"drc=1"] || [format[@"url"] containsString:@"drc%3D1"] || [format[@"url"] containsString:@"drc=1"]) continue;
         [candidates addObject:format];
@@ -101,12 +106,12 @@ static NSString *const kVOTInnerTubeUserAgent = @"com.google.android.apps.youtub
     if (original.count) candidates = [original mutableCopy];
     else if (defaults.count) candidates = [defaults mutableCopy];
     else if (notDubbed.count) candidates = [notDubbed mutableCopy];
-    // Same choice as selectSmallestAudioFormat() in the extension
     NSDictionary *best = nil;
-    long long bestLength = LLONG_MAX;
+    long long bestLength = preferHighest ? 0 : LLONG_MAX;
     for (NSDictionary *format in candidates) {
         long long length = [format[@"contentLength"] longLongValue];
-        if (length > 0 && length < bestLength) {
+        if (length <= 0) continue;
+        if (preferHighest ? (length > bestLength) : (length < bestLength)) {
             best = format;
             bestLength = length;
         }
@@ -121,6 +126,14 @@ static NSString *const kVOTInnerTubeUserAgent = @"com.google.android.apps.youtub
     result.itag = [best[@"itag"] integerValue];
     result.contentLength = bestLength;
     return result;
+}
+
+- (VOTYouTubeAudioFormat *)audioFormatFromPlayerResponse:(NSDictionary *)json error:(NSError **)error {
+    return [self selectAudioFormatFromPlayerResponse:json mp4Only:NO preferHighest:NO error:error];
+}
+
+- (VOTYouTubeAudioFormat *)mp4AudioFormatFromPlayerResponse:(NSDictionary *)json error:(NSError **)error {
+    return [self selectAudioFormatFromPlayerResponse:json mp4Only:YES preferHighest:YES error:error];
 }
 
 - (NSData *)downloadFormat:(VOTYouTubeAudioFormat *)format offset:(long long)offset length:(long long)length error:(NSError **)error {
