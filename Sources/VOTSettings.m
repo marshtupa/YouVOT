@@ -28,6 +28,7 @@ void VOTRegisterDefaults(void) {
         VOTButtonPositionKey: legacyBottom ? @"bottom" : @"top",
         VOTOfflineCacheKey: @YES,
         VOTPrefetchOfflineKey: @YES,
+        VOTBackgroundDownloadsKey: @YES,
     }];
 }
 
@@ -93,6 +94,10 @@ BOOL VOTOfflineCacheEnabled(void) {
 
 BOOL VOTPrefetchOfflineEnabled(void) {
     return [Defaults() boolForKey:VOTPrefetchOfflineKey];
+}
+
+BOOL VOTBackgroundDownloadsEnabled(void) {
+    return [Defaults() boolForKey:VOTBackgroundDownloadsKey];
 }
 
 #pragma mark Account

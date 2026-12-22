@@ -13,6 +13,7 @@
 #define VOTButtonPositionKey @"YouVOTButtonPosition"
 #define VOTOfflineCacheKey @"YouVOTOfflineCache"
 #define VOTPrefetchOfflineKey @"YouVOTPrefetchOffline"
+#define VOTBackgroundDownloadsKey @"YouVOTBackgroundDownloads"
 // Posted through VOTSettingsDidChangeNotification when the user signs in or out
 #define VOTAccountKey @"YouVOTAccount"
 
@@ -44,6 +45,7 @@ FOUNDATION_EXPORT BOOL VOTShortsButton(void);
 FOUNDATION_EXPORT BOOL VOTButtonOnTop(void);
 FOUNDATION_EXPORT BOOL VOTOfflineCacheEnabled(void);
 FOUNDATION_EXPORT BOOL VOTPrefetchOfflineEnabled(void);
+FOUNDATION_EXPORT BOOL VOTBackgroundDownloadsEnabled(void);
 
 // Yandex account (OAuth token from the same login flow as the extension), kept in the keychain
 FOUNDATION_EXPORT NSString *VOTAccountToken(void); // nil when signed out or expired

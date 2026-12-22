@@ -268,7 +268,7 @@ typedef NS_ENUM(NSInteger, VOTSettingsSection) {
         case VOTSettingsSectionBehavior: return 3;
         case VOTSettingsSectionButtons: return 2;
         case VOTSettingsSectionVolume: return 2;
-        case VOTSettingsSectionOffline: return 3;
+        case VOTSettingsSectionOffline: return 4;
         default: return 1;
     }
 }
@@ -436,6 +436,7 @@ typedef NS_ENUM(NSInteger, VOTSettingsSection) {
             switch (indexPath.row) {
                 case 0: return [self switchCellWithTitle:VOTLocalized(@"OFFLINE_CACHE") key:VOTOfflineCacheKey];
                 case 1: return [self switchCellWithTitle:VOTLocalized(@"PREFETCH_OFFLINE") key:VOTPrefetchOfflineKey];
+                case 2: return [self switchCellWithTitle:VOTLocalized(@"BACKGROUND_DOWNLOADS") key:VOTBackgroundDownloadsKey];
                 default: {
                     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
                     cell.textLabel.text = VOTLocalized(@"CLEAR_CACHE");
@@ -497,7 +498,7 @@ typedef NS_ENUM(NSInteger, VOTSettingsSection) {
         [self presentViewController:sheet animated:YES completion:nil];
         return;
     }
-    if (indexPath.section == VOTSettingsSectionOffline && indexPath.row == 2) {
+    if (indexPath.section == VOTSettingsSectionOffline && indexPath.row == 3) {
         if ([[VOTOfflineCache shared] cachedItemCount] == 0) return;
         UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
         UIAlertController *sheet = [UIAlertController alertControllerWithTitle:VOTLocalized(@"CLEAR_CACHE")

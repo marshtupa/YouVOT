@@ -27,6 +27,7 @@
 
 - (unsigned long long)totalCacheSize;
 - (NSUInteger)cachedItemCount;
+- (BOOL)hasActiveDownloads;
 - (void)clearCache;
 
 @end

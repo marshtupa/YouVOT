@@ -1,4 +1,5 @@
 #import "VOTOfflinePrefetcher.h"
+#import "VOTBackgroundKeepAlive.h"
 #import "VOTOfflineCache.h"
 #import "VOTTranslator.h"
 #import "VOTLanguage.h"
@@ -126,16 +127,22 @@
     });
 }
 
+- (BOOL)isBusy {
+    return self.currentItem != nil || self.queue.count > 0;
+}
+
 - (void)startNextIfNeeded {
     if (self.currentItem || !self.queue.count) return;
     VOTPrefetchItem *next = self.queue.firstObject;
     if (!next.forced && (!VOTOfflineCacheEnabled() || !VOTPrefetchOfflineEnabled())) {
         [self.queue removeAllObjects];
+        [[NSNotificationCenter defaultCenter] postNotificationName:VOTOfflineActivityDidChangeNotification object:nil];
         return;
     }
     VOTPrefetchItem *item = next;
     [self.queue removeObjectAtIndex:0];
     self.currentItem = item;
+    [[NSNotificationCenter defaultCenter] postNotificationName:VOTOfflineActivityDidChangeNotification object:nil];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         double duration = item.duration;
@@ -173,6 +180,7 @@
     [self.translator cancel];
     self.translator = nil;
     self.currentItem = nil;
+    [[NSNotificationCenter defaultCenter] postNotificationName:VOTOfflineActivityDidChangeNotification object:nil];
     [self startNextIfNeeded];
 }
 

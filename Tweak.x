@@ -23,6 +23,7 @@
 #import <YouTubeHeader/YTSingleVideoTime.h>
 #import "Sources/VOTAudioExporter.h"
 #import "Sources/VOTAudioPlayer.h"
+#import "Sources/VOTBackgroundKeepAlive.h"
 #import "Sources/VOTLanguage.h"
 #import "Sources/VOTLog.h"
 #import "Sources/VOTOfflineCache.h"
@@ -317,6 +318,19 @@ static void RefreshButtons(void);
 
 - (BOOL)isActive {
     return self.state != YouVOTStateOff;
+}
+
+- (BOOL)isAnyMediaPlaying {
+    if (self.inOfflineMode && self.offlineAVPlayer) {
+        if (self.offlineAVPlayer.timeControlStatus == AVPlayerTimeControlStatusPlaying || self.offlineAVPlayer.rate > 0.01f) {
+            return YES;
+        }
+    }
+    CFTimeInterval now = CACurrentMediaTime();
+    if (self.lastAdvance > 0 && (now - self.lastAdvance) < 1.5) {
+        return YES;
+    }
+    return NO;
 }
 
 - (void)setState:(YouVOTState)state {
@@ -1790,4 +1804,8 @@ static double YTKACECoordinatorDuration(id coordinator) {
         }
     };
     [[VOTOfflinePrefetcher shared] startObserving];
+    [VOTBackgroundKeepAlive shared].isMediaPlayingProvider = ^BOOL{
+        return [[YouVOTController shared] isAnyMediaPlaying];
+    };
+    [[VOTBackgroundKeepAlive shared] startObserving];
 }

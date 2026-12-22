@@ -1,4 +1,5 @@
 #import "VOTOfflineCache.h"
+#import "VOTBackgroundKeepAlive.h"
 #import "VOTLog.h"
 #import "VOTYandexClient.h"
 #import <sys/xattr.h>
@@ -105,8 +106,8 @@ static BOOL ValidCachedFile(NSURL *url) {
         callbacks = [self->_inFlight[key] copy];
         [self->_inFlight removeObjectForKey:key];
     });
-    if (!callbacks.count) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] postNotificationName:VOTOfflineActivityDidChangeNotification object:nil];
         for (void (^cb)(NSURL *, NSError *) in callbacks) cb(url, error);
     });
 }
@@ -163,6 +164,9 @@ static BOOL ValidCachedFile(NSURL *url) {
         if (completion) [list addObject:[completion copy]];
     });
     if (!shouldStart) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] postNotificationName:VOTOfflineActivityDidChangeNotification object:nil];
+    });
 
     NSURLSessionDownloadTask *task = [_session downloadTaskWithURL:remoteURL completionHandler:^(NSURL *location, NSURLResponse *response, NSError *error) {
         NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
@@ -225,6 +229,14 @@ static BOOL ValidCachedFile(NSURL *url) {
         if ([file.pathExtension.lowercaseString isEqualToString:@"mp3"]) count++;
     }
     return count;
+}
+
+- (BOOL)hasActiveDownloads {
+    __block BOOL active = NO;
+    dispatch_sync(_queue, ^{
+        active = self->_inFlight.count > 0;
+    });
+    return active;
 }
 
 - (void)clearCache {

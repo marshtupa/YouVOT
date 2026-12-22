@@ -9,6 +9,7 @@
 
 - (void)startObserving;
 - (void)scanForNewDownloads;
+- (BOOL)isBusy;
 // Explicitly queue a translation download for offline playback (e.g. from YTKACE Audio Language menu).
 - (void)prefetchVideoID:(NSString *)videoID title:(NSString *)title duration:(double)duration forced:(BOOL)forced;
 

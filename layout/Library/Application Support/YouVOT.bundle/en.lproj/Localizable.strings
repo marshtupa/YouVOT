@@ -71,7 +71,8 @@
 "SECTION_OFFLINE" = "Offline & Cache";
 "OFFLINE_CACHE" = "Cache translations for offline";
 "PREFETCH_OFFLINE" = "Auto-download for offline videos";
-"OFFLINE_FOOTER" = "Finished translations are saved on device so they work offline (including in the YTKACE Downloads player). You can toggle voice-over on or off at any time without internet.";
+"BACKGROUND_DOWNLOADS" = "Keep downloads running in background";
+"OFFLINE_FOOTER" = "Finished translations are saved on device so they work offline (including in the YTKACE Downloads player). Keeping downloads running in the background prevents iOS from pausing YTKACE and YouVOT downloads when the screen is locked.";
 "CLEAR_CACHE" = "Clear cached translations";
 "CLEAR_CACHE_CONFIRM" = "Clear cache";
 "CACHE_EMPTY" = "Empty";

@@ -1,4 +1,5 @@
 #import "VOTAudioExporter.h"
+#import "VOTBackgroundKeepAlive.h"
 #import "VOTOfflineCache.h"
 #import "VOTYouTubeAudio.h"
 #import "VOTYandexClient.h"
@@ -89,8 +90,13 @@ static NSURL *DownloadOriginalMP4Audio(NSString *videoID, NSError **error) {
                      originalVolume:(float)originalVolume
                   translationVolume:(float)translationVolume
                          completion:(void (^)(NSURL *exportedFileURL, NSError *error))completion {
+    [[VOTBackgroundKeepAlive shared] beginActivity];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        __block BOOL finished = NO;
         void (^finish)(NSURL *, NSError *) = ^(NSURL *url, NSError *err) {
+            if (finished) return;
+            finished = YES;
+            [[VOTBackgroundKeepAlive shared] endActivity];
             if (!completion) return;
             dispatch_async(dispatch_get_main_queue(), ^{
                 completion(url, err);
