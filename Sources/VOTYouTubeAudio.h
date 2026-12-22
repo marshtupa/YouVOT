@@ -7,6 +7,7 @@
 @interface VOTYouTubeAudioFormat : NSObject
 @property (nonatomic, copy) NSString *url;
 @property (nonatomic, copy) NSString *mimeType;
+@property (nonatomic, copy) NSString *userAgent;
 @property (nonatomic, assign) NSInteger itag;
 @property (nonatomic, assign) long long contentLength;
 @end
@@ -16,5 +17,7 @@
 - (NSDictionary *)playerResponseForVideoID:(NSString *)videoID error:(NSError **)error;
 - (VOTYouTubeAudioFormat *)audioFormatFromPlayerResponse:(NSDictionary *)response error:(NSError **)error;
 - (VOTYouTubeAudioFormat *)audioFormatForVideoID:(NSString *)videoID error:(NSError **)error;
+- (VOTYouTubeAudioFormat *)mp4AudioFormatFromPlayerResponse:(NSDictionary *)response error:(NSError **)error;
+- (VOTYouTubeAudioFormat *)mp4AudioFormatForVideoID:(NSString *)videoID error:(NSError **)error;
 - (NSData *)downloadFormat:(VOTYouTubeAudioFormat *)format offset:(long long)offset length:(long long)length error:(NSError **)error;
 @end

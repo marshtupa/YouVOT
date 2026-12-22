@@ -26,6 +26,9 @@ void VOTRegisterDefaults(void) {
         VOTShortsAutoTranslateKey: @NO,
         VOTShortsButtonKey: @YES,
         VOTButtonPositionKey: legacyBottom ? @"bottom" : @"top",
+        VOTOfflineCacheKey: @YES,
+        VOTPrefetchOfflineKey: @YES,
+        VOTBackgroundDownloadsKey: @YES,
     }];
 }
 
@@ -83,6 +86,18 @@ BOOL VOTShortsButton(void) {
 
 BOOL VOTButtonOnTop(void) {
     return ![[Defaults() stringForKey:VOTButtonPositionKey] isEqualToString:@"bottom"];
+}
+
+BOOL VOTOfflineCacheEnabled(void) {
+    return [Defaults() boolForKey:VOTOfflineCacheKey];
+}
+
+BOOL VOTPrefetchOfflineEnabled(void) {
+    return [Defaults() boolForKey:VOTPrefetchOfflineKey];
+}
+
+BOOL VOTBackgroundDownloadsEnabled(void) {
+    return [Defaults() boolForKey:VOTBackgroundDownloadsKey];
 }
 
 #pragma mark Account

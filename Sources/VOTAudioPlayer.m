@@ -62,6 +62,7 @@ static NSHashTable *TranslationPlayers(void) {
     _player.volume = _volume;
     _needsSeek = YES;
     _seeking = NO;
+    _seekLatency = url.isFileURL ? 0.05 : 0.25;
 }
 
 - (void)syncWithVideoTime:(double)videoTime rate:(float)rate playing:(BOOL)playing {
