@@ -7,6 +7,7 @@
 #import <YouTubeHeader/YTQTMButton.h>
 #import <AVFoundation/AVFoundation.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #import <YouTubeHeader/GOOHUDManagerInternal.h>
 #import <YouTubeHeader/MLPlayerStickySettings.h>
@@ -1262,6 +1263,45 @@ static void EnsureOfflineButton(UIViewController *controller) {
     UpdateOfflineButton(button);
 }
 
+static BOOL gInYTKACEAudioLanguageSheet = NO;
+
+static NSString *YTKACECoordinatorVideoID(id coordinator) {
+    id playerResponse = nil;
+    @try {
+        playerResponse = [coordinator valueForKey:@"playerResponse"];
+    } @catch (id ex) {}
+    if (playerResponse) {
+        Class resolver = objc_getClass("YTKACEStreamResolver");
+        SEL sel = NSSelectorFromString(@"videoIDFromPlayerResponse:");
+        if (resolver && [resolver respondsToSelector:sel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+            id vid = [resolver performSelector:sel withObject:playerResponse];
+#pragma clang diagnostic pop
+            if ([vid isKindOfClass:[NSString class]] && [(NSString *)vid length]) return vid;
+        }
+        @try {
+            id details = [playerResponse respondsToSelector:@selector(playerData)] ? [[playerResponse playerData] videoDetails] : nil;
+            NSString *vid = [details respondsToSelector:@selector(videoId)] ? [details videoId] : nil;
+            if (vid.length) return vid;
+        } @catch (id ex) {}
+    }
+    return VideoIDOfPlayer([YouVOTController shared].mainPlayer);
+}
+
+static double YTKACECoordinatorDuration(id coordinator) {
+    @try {
+        id playerResponse = [coordinator valueForKey:@"playerResponse"];
+        id details = [playerResponse respondsToSelector:@selector(playerData)] ? [[playerResponse playerData] videoDetails] : nil;
+        if ([details respondsToSelector:@selector(lengthSeconds)]) {
+            double len = [[details valueForKey:@"lengthSeconds"] doubleValue];
+            if (len > 0) return len;
+        }
+    } @catch (id ex) {}
+    double mainLen = [[YouVOTController shared].mainPlayer currentVideoTotalMediaTime];
+    return mainLen > 0 ? mainLen : 0;
+}
+
 %group YTKACEOffline
 
 %hook YTKACEDownloadPlayerController
@@ -1274,6 +1314,86 @@ static void EnsureOfflineButton(UIViewController *controller) {
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     EnsureOfflineButton((UIViewController *)(id)self);
+}
+
+%end
+
+%hook YTKACEDownloadCoordinator
+
+- (void)showAudioLanguagesForVideo:(id)videoOption audioOnly:(BOOL)audioOnly category:(id)category {
+    gInYTKACEAudioLanguageSheet = YES;
+    %orig;
+    gInYTKACEAudioLanguageSheet = NO;
+}
+
+- (void)presentDirectAudioMenuForVideo:(id)videoOption audioOnly:(BOOL)audioOnly category:(id)category {
+    gInYTKACEAudioLanguageSheet = YES;
+    %orig;
+    gInYTKACEAudioLanguageSheet = NO;
+}
+
+- (void)presentNativeSheetWithTitle:(NSString *)title subtitle:(NSString *)subtitle sourceView:(UIView *)sourceView actions:(NSArray *)actions {
+    if (!gInYTKACEAudioLanguageSheet || !actions.count) {
+        %orig;
+        return;
+    }
+    gInYTKACEAudioLanguageSheet = NO;
+
+    NSString *videoID = YTKACECoordinatorVideoID(self);
+    if (!videoID.length) {
+        %orig;
+        return;
+    }
+
+    NSDictionary *baseAction = nil;
+    for (id item in actions) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        NSString *itemTitle = [item[@"title"] isKindOfClass:[NSString class]] ? [item[@"title"] lowercaseString] : @"";
+        if ([itemTitle containsString:@"original"] || [itemTitle containsString:@"default"] || [itemTitle containsString:@"оригинал"]) {
+            baseAction = item;
+            break;
+        }
+    }
+    if (!baseAction && [actions.firstObject isKindOfClass:[NSDictionary class]]) {
+        baseAction = actions.firstObject;
+    }
+    dispatch_block_t baseHandler = baseAction[@"handler"];
+    if (!baseHandler) {
+        %orig;
+        return;
+    }
+
+    NSString *langName = VOTLanguageName(VOTResponseLang());
+    BOOL alreadyCached = [[VOTOfflineCache shared] hasCachedTranslationForVideoID:videoID responseLang:VOTResponseLang()];
+    NSString *votTitle = [NSString stringWithFormat:@"%@ (YouVOT) + %@%@", langName, LOC(@"AUDIO_ORIGINAL"), alreadyCached ? @" · ✓" : @""];
+    double duration = YTKACECoordinatorDuration(self);
+    NSString *capturedID = [videoID copy];
+    NSString *capturedSubtitle = [subtitle copy];
+    dispatch_block_t capturedBase = [baseHandler copy];
+
+    dispatch_block_t votHandler = ^{
+        if (![[VOTOfflineCache shared] hasCachedTranslationForVideoID:capturedID responseLang:VOTResponseLang()]) {
+            ShowHUD(LOC(@"DOWNLOADING_TRANSLATION_OFFLINE"));
+        }
+        [[VOTOfflinePrefetcher shared] prefetchVideoID:capturedID title:capturedSubtitle duration:duration forced:YES];
+        capturedBase();
+    };
+
+    NSDictionary *votAction = nil;
+    id coordinator = (id)self;
+    SEL nativeActionSel = NSSelectorFromString(@"nativeSheetAction:icon:handler:");
+    if ([coordinator respondsToSelector:nativeActionSel]) {
+        votAction = ((NSDictionary *(*)(id, SEL, NSString *, NSString *, dispatch_block_t))objc_msgSend)(coordinator, nativeActionSel, votTitle, @"translate", votHandler);
+    }
+    if (!votAction) {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightMedium];
+        UIImage *icon = [UIImage systemImageNamed:@"translate" withConfiguration:cfg] ?: [UIImage systemImageNamed:@"character.bubble" withConfiguration:cfg] ?: [UIImage new];
+        votAction = @{@"title": votTitle, @"icon": icon, @"handler": [votHandler copy]};
+    }
+
+    NSMutableArray *updated = [actions mutableCopy];
+    [updated insertObject:votAction atIndex:0];
+    %orig(title, subtitle, sourceView, updated);
 }
 
 %end
@@ -1656,7 +1776,7 @@ static void EnsureOfflineButton(UIViewController *controller) {
     %init(Shorts);
     %init(Player);
     %init(Ducking);
-    if (objc_getClass("YTKACEDownloadPlayerController")) {
+    if (objc_getClass("YTKACEDownloadPlayerController") || objc_getClass("YTKACEDownloadCoordinator")) {
         %init(YTKACEOffline);
     }
     dispatch_async(dispatch_get_main_queue(), ^{

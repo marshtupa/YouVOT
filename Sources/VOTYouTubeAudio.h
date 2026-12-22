@@ -7,6 +7,7 @@
 @interface VOTYouTubeAudioFormat : NSObject
 @property (nonatomic, copy) NSString *url;
 @property (nonatomic, copy) NSString *mimeType;
+@property (nonatomic, copy) NSString *userAgent;
 @property (nonatomic, assign) NSInteger itag;
 @property (nonatomic, assign) long long contentLength;
 @end

@@ -1,6 +1,6 @@
 Package: com.dragoy.youvot
 Name: YouVOT
-Version: 1.5.1-offline1
+Version: 1.5.1-offline2
 Architecture: iphoneos-arm
 Description: Yandex voice-over translation for the YouTube app: your language, lively voices, auto-translate. A native port of voice-over-translation.
 Maintainer: Dragoy

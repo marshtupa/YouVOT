@@ -84,3 +84,5 @@
 "SAVE_TRANSLATION_MIX_HINT" = "Микс сводится с текущей громкостью (Оригинал %d%%, Перевод %d%%).";
 "EXPORTING" = "Подготовка аудиофайла…";
 "EXPORT_FAILED" = "Не удалось сохранить аудио";
+"AUDIO_ORIGINAL" = "Оригинал";
+"DOWNLOADING_TRANSLATION_OFFLINE" = "Загружаю перевод YouVOT для оффлайна…";

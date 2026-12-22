@@ -9,6 +9,9 @@
 @interface VOTPrefetchItem : NSObject
 @property (nonatomic, copy) NSString *videoID;
 @property (nonatomic, strong) NSURL *fileURL;
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, assign) double duration;
+@property (nonatomic, assign) BOOL forced;
 @end
 
 @implementation VOTPrefetchItem
@@ -100,35 +103,62 @@
     });
 }
 
+- (void)prefetchVideoID:(NSString *)videoID title:(NSString *)title duration:(double)duration forced:(BOOL)forced {
+    if (!videoID.length) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self.seenVideoIDs addObject:videoID];
+        if ([[VOTOfflineCache shared] hasCachedTranslationForVideoID:videoID responseLang:VOTResponseLang()]) {
+            if (forced && self.onPrefetched) self.onPrefetched(videoID);
+            return;
+        }
+        if ([self.currentItem.videoID isEqualToString:videoID]) return;
+        for (VOTPrefetchItem *existing in self.queue) {
+            if ([existing.videoID isEqualToString:videoID]) return;
+        }
+        VOTPrefetchItem *item = [VOTPrefetchItem new];
+        item.videoID = videoID;
+        item.title = title;
+        item.duration = duration;
+        item.forced = forced;
+        if (forced) [self.queue insertObject:item atIndex:0];
+        else [self.queue addObject:item];
+        [self startNextIfNeeded];
+    });
+}
+
 - (void)startNextIfNeeded {
     if (self.currentItem || !self.queue.count) return;
-    if (!VOTOfflineCacheEnabled() || !VOTPrefetchOfflineEnabled()) {
+    VOTPrefetchItem *next = self.queue.firstObject;
+    if (!next.forced && (!VOTOfflineCacheEnabled() || !VOTPrefetchOfflineEnabled())) {
         [self.queue removeAllObjects];
         return;
     }
-    VOTPrefetchItem *item = self.queue.firstObject;
+    VOTPrefetchItem *item = next;
     [self.queue removeObjectAtIndex:0];
     self.currentItem = item;
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:item.fileURL options:nil];
-        double duration = CMTimeGetSeconds(asset.duration);
+        double duration = item.duration;
+        if ((!isfinite(duration) || duration <= 0) && item.fileURL) {
+            AVURLAsset *asset = [AVURLAsset URLAssetWithURL:item.fileURL options:nil];
+            duration = CMTimeGetSeconds(asset.duration);
+        }
         if (!isfinite(duration) || duration <= 0) duration = 341.0;
-        NSString *title = item.fileURL.lastPathComponent.stringByDeletingPathExtension;
+        NSString *title = item.title.length ? item.title : item.fileURL.lastPathComponent.stringByDeletingPathExtension;
         VOTVideoLanguage *videoLang = [VOTVideoLanguage new];
         videoLang.title = title;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.currentItem != item) return;
-            VOTLog(@"prefetching offline translation for %@ (%.0fs)", item.videoID, duration);
+            VOTLog(@"prefetching offline translation for %@ (%.0fs, forced=%d)", item.videoID, duration, item.forced);
             NSMutableSet *skip = [NSMutableSet setWithObject:VOTResponseLang()];
-            [skip addObjectsFromArray:VOTDontTranslateLanguages()];
+            if (!item.forced) [skip addObjectsFromArray:VOTDontTranslateLanguages()];
             VOTTranslator *translator = [[VOTTranslator alloc] initWithVideoID:item.videoID
                                                                       duration:duration
                                                                    requestLang:VOTRequestLang()
                                                                   responseLang:VOTResponseLang()
                                                                  videoLanguage:videoLang
                                                                  skipLanguages:skip
-                                                                     automatic:YES
+                                                                     automatic:!item.forced
                                                                    livelyVoice:VOTLivelyVoice()
                                                                     oauthToken:VOTAccountToken()
                                                                    uploadAudio:VOTUploadAudio()];

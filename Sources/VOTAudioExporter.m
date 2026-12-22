@@ -1,4 +1,5 @@
 #import "VOTAudioExporter.h"
+#import "VOTOfflineCache.h"
 #import "VOTYouTubeAudio.h"
 #import "VOTYandexClient.h"
 #import "VOTLog.h"
@@ -133,6 +134,14 @@ static NSURL *DownloadOriginalMP4Audio(NSString *videoID, NSError **error) {
         if (offlineMediaURL.isFileURL && [fm fileExistsAtPath:offlineMediaURL.path]) {
             originalFile = offlineMediaURL;
         } else if (videoID.length) {
+            for (NSURL *candidate in VOTYTKACEDownloadedMediaURLs()) {
+                if ([VOTYTKACEVideoIDForFileURL(candidate) isEqualToString:videoID]) {
+                    originalFile = candidate;
+                    break;
+                }
+            }
+        }
+        if (!originalFile && videoID.length) {
             NSError *origError = nil;
             originalFile = DownloadOriginalMP4Audio(videoID, &origError);
             if (!originalFile) {
@@ -141,7 +150,7 @@ static NSURL *DownloadOriginalMP4Audio(NSString *videoID, NSError **error) {
                 return;
             }
             ownsOriginalTemp = YES;
-        } else {
+        } else if (!originalFile) {
             if (ownsTranslationTemp) [fm removeItemAtURL:translationFile error:nil];
             finish(nil, VOTMakeError(-1, @"Original audio source is unavailable"));
             return;

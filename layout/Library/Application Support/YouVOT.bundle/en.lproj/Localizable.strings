@@ -84,3 +84,5 @@
 "SAVE_TRANSLATION_MIX_HINT" = "Mix uses your current volume settings (Original %d%%, Voice-over %d%%).";
 "EXPORTING" = "Preparing audio file…";
 "EXPORT_FAILED" = "Could not export audio";
+"AUDIO_ORIGINAL" = "Original";
+"DOWNLOADING_TRANSLATION_OFFLINE" = "Downloading YouVOT translation for offline…";
